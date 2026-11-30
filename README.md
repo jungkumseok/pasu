@@ -1,5 +1,9 @@
 # Pasu
 
+[![npm](https://img.shields.io/npm/v/pasud)](https://www.npmjs.com/package/pasud)
+[![node](https://img.shields.io/node/v/pasud)](https://nodejs.org/)
+[![license](https://img.shields.io/npm/l/pasud)](LICENSE)
+
 **Your processes, kept alive. Your servers, in your pocket.**
 
 Are you a solo dev running a handful of servers of your own? An API here, a bot there, a side
@@ -40,7 +44,7 @@ npm install -g pasud
 PASU_NAME="Pasu dev-box" pasu
 ```
 
-The npm package is called `pasud`; the command it installs is `pasu`.
+The npm package is [`pasud`](https://www.npmjs.com/package/pasud); the command it installs is `pasu`.
 
 On first start it prints a one-time setup link:
 
