@@ -26,8 +26,8 @@ command, open it in your browser, and point it at the commands you want kept ali
 - 📧 **Email notifications to yourself.** Get an email when a process fails, with what happened
   and its last lines of output. Crash loops are grouped, so your inbox stays sane.
 - 📜 **See what your processes are saying.** A live log viewer for each process's output.
-- 📊 **See what they're using.** Live CPU and memory for each process and everything it spawns,
-  with charts of the last 15 minutes.
+- 📊 **See what they're using.** Live CPU, memory and TCP traffic for each process and everything
+  it spawns, with charts of the last 15 minutes.
 - 🧘 **Restart Pasu, keep your services.** Processes keep running while Pasu restarts or
   upgrades, and it picks them back up when it starts.
 - 🪶 **Featherweight.** One small Node package with two dependencies: no database, no build step,
@@ -35,7 +35,8 @@ command, open it in your browser, and point it at the commands you want kept ali
 - 🏷️ **Built for more than one server.** Give each server a Pasu ID, and every email tells you
   which one it came from.
 
-**Requirements:** Linux (Pasu tracks processes through `/proc`) and Node.js 20 or later.
+**Requirements:** Linux (Pasu tracks processes through `/proc`) and Node.js 20 or later. TCP
+traffic figures also need `ss` from iproute2, which nearly every distribution ships.
 
 ## Quick start
 
@@ -220,6 +221,44 @@ You can edit `processes/*.json` by hand. Changes are picked up on the next start
   over the process and everything it spawned (they share its session). Each row shows the latest
   figures; the *Resources* view adds charts of the last 15 minutes and a per-process breakdown.
   History is kept in memory only, so it starts over when Pasu restarts.
+- **TCP traffic** is sampled every 6s and is an approximation; see the next section.
+
+## TCP traffic (approximate)
+
+Each row shows TCP traffic as `TCP ↓ in ↑ out` per second, and the *Resources* view charts it
+with totals for the last 15 minutes. **Treat these numbers as a good estimate, not an exact
+meter.**
+
+**How it's measured.** The kernel keeps byte counters on every TCP socket, which `ss -ti` can read
+without root. Pasu lists the sockets your process and its children have open (from
+`/proc/<pid>/fd`), looks up their counters with one `ss` call, and adds up how much each socket
+moved since the previous sample. The first sample after a process starts (or after Pasu restarts)
+is only a baseline, so traffic from before Pasu was watching isn't counted. If none of your
+processes has a socket open, `ss` isn't run at all.
+
+**What it leaves out:**
+
+- **UDP.** Only TCP sockets have these counters, so DNS lookups, QUIC/HTTP3, WireGuard and
+  similar don't show up.
+- **Connections that close between samples.** A socket's counters disappear when it closes, so
+  whatever it moved since the last sample is lost, and a connection that opens and closes within
+  6 seconds isn't seen at all. Long-lived connections (keep-alive, websockets, database pools)
+  are counted well; a client making many short requests is undercounted.
+- **Header overhead.** Counts are TCP payload, so they read a little lower than the network
+  interface's counters.
+
+- **Processes started with extra privileges.** If a process gains privileges when it starts (a
+  setuid binary, or one given capabilities with `setcap`, such as a `node` allowed to bind ports
+  below 1024 with `setcap cap_net_bind_service=+ep`), Linux hides its open files from everyone
+  but root, so Pasu can't see its sockets. The *Resources* view says so instead of showing zero.
+  To bind a low port without `setcap`, put nginx in front (see [Behind nginx](#behind-nginx)) or
+  lower the unprivileged port range with `sysctl net.ipv4.ip_unprivileged_port_start=80`.
+
+**What it includes:** loopback traffic. Behind nginx, all of an app's traffic is with nginx over
+`127.0.0.1`, which still reflects what the app is serving. Sent bytes include retransmissions.
+
+For exact per-process accounting you would need root-level tools (eBPF, `nethogs`, or systemd's
+`IPAccounting=` for system services), which Pasu deliberately doesn't require.
 
 ## Email notifications
 

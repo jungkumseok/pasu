@@ -86,6 +86,8 @@ function fmtBytes(n) {
   return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
 }
 
+const fmtRate = (v) => (v == null ? '–' : `${fmtBytes(v)}/s`);
+
 // 100% is one core fully busy, as in top.
 const fmtCpu = (v) => (v == null ? '–' : `${v < 10 ? v.toFixed(1) : Math.round(v)}%`);
 
@@ -522,6 +524,9 @@ function createRow(id, refresh) {
       if (p.startedAt) parts.push(`up ${duration(Date.now() - new Date(p.startedAt).getTime())}`);
       if (p.usage?.cpu != null) parts.push(`${fmtCpu(p.usage.cpu)} CPU`);
       if (p.usage) parts.push(`${fmtBytes(p.usage.rss)} RAM`);
+      // Only for processes with TCP connections; see the Resources view for what this counts.
+      const net = p.usage?.net;
+      if (net?.rx != null && (net.sockets || net.rx || net.tx)) parts.push(`TCP ↓ ${fmtRate(net.rx)} ↑ ${fmtRate(net.tx)}`.replaceAll(' ', '\u00a0')); // keep on one line
     } else if (p.status === 'backoff') {
       const left = new Date(p.nextRestartAt).getTime() - Date.now();
       parts.push(describeExit(p.lastExit));
@@ -996,12 +1001,20 @@ function niceScale(max, base = 10) {
 
 const timeOfDay = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-/** Line chart of one value over the sampling window, with a hover crosshair. */
-function timeChart({ title, index, format, axis = format, floor, base }) {
+/**
+ * Line chart of values over the sampling window, with a hover crosshair.
+ * `series` lists the history columns to draw ({ index, label }); the second one is drawn in a second colour.
+ */
+function timeChart({ title, subtitle, series, format, axis = format, floor, base }) {
   const svg = s('svg', { class: 'chart-svg', role: 'img', 'aria-label': `${title} over time` });
   const tip = h('div', { class: 'chart-tip', hidden: true });
   const plot = h('div', { class: 'chart-plot' }, svg, tip);
-  const el = h('section', { class: 'chart' }, h('h3', { class: 'chart-title' }, title), plot);
+  const legend = series.length > 1
+    ? h('span', { class: 'chart-legend' }, ...series.map((sr, i) => h('span', { class: `chart-key s${i}` }, sr.label)))
+    : null;
+  const el = h('section', { class: 'chart' },
+    h('h3', { class: 'chart-title' }, title, subtitle ? h('span', { class: 'muted chart-subtitle' }, ` · ${subtitle}`) : null, legend),
+    plot);
   const H = 150;
   const M = { top: 10, right: 12, bottom: 22, left: 52 };
   let last = null;
@@ -1014,12 +1027,11 @@ function timeChart({ title, index, format, axis = format, floor, base }) {
     if (!data || !W) return;
     const { history, intervalMs, historyMs, now } = data;
     const t0 = now - historyMs;
-    const pts = history.map((r) => [r[0], r[index]]);
-    const values = pts.map((p) => p[1]).filter((v) => v != null);
+    const values = series.flatMap((sr) => history.map((r) => r[sr.index])).filter((v) => v != null);
     const { step, top } = niceScale(Math.max(floor, ...values) * 1.1, base);
     const x = (t) => M.left + ((t - t0) / historyMs) * (W - M.left - M.right);
     const y = (v) => M.top + (1 - v / top) * (H - M.top - M.bottom);
-    geom = { pts, x, y };
+    geom = { history, x, y };
 
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     svg.setAttribute('width', W);
@@ -1052,35 +1064,38 @@ function timeChart({ title, index, format, axis = format, floor, base }) {
       nodes.push(label);
     }
 
-    // Break the line wherever the process wasn't running or samples are missing.
-    const segments = [];
-    let seg = [];
-    let prevT = null;
-    for (const [t, v] of pts) {
-      if (v == null || (prevT != null && t - prevT > intervalMs * 2.5)) {
-        if (seg.length) segments.push(seg);
-        seg = [];
+    series.forEach((sr, si) => {
+      // Break the line wherever the process wasn't running or samples are missing.
+      const segments = [];
+      let seg = [];
+      let prevT = null;
+      for (const r of history) {
+        const [t, v] = [r[0], r[sr.index]];
+        if (v == null || (prevT != null && t - prevT > intervalMs * 2.5)) {
+          if (seg.length) segments.push(seg);
+          seg = [];
+        }
+        if (v != null) seg.push([x(t), y(v)]);
+        prevT = t;
       }
-      if (v != null) seg.push([x(t), y(v)]);
-      prevT = t;
-    }
-    if (seg.length) segments.push(seg);
-    for (const sg of segments) {
-      const line = sg.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)},${py.toFixed(1)}`).join('');
-      if (sg.length === 1) {
-        nodes.push(s('circle', { class: 'chart-point', cx: sg[0][0], cy: sg[0][1], r: 3 }));
-        continue;
+      if (seg.length) segments.push(seg);
+      for (const sg of segments) {
+        const line = sg.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)},${py.toFixed(1)}`).join('');
+        if (sg.length === 1) {
+          nodes.push(s('circle', { class: `chart-point s${si}`, cx: sg[0][0], cy: sg[0][1], r: 3 }));
+          continue;
+        }
+        nodes.push(s('path', { class: `chart-area s${si}`, d: `${line}L${sg.at(-1)[0].toFixed(1)},${y(0)}L${sg[0][0].toFixed(1)},${y(0)}Z` }));
+        nodes.push(s('path', { class: `chart-line s${si}`, d: line }));
       }
-      nodes.push(s('path', { class: 'chart-area', d: `${line}L${sg.at(-1)[0].toFixed(1)},${y(0)}L${sg[0][0].toFixed(1)},${y(0)}Z` }));
-      nodes.push(s('path', { class: 'chart-line', d: line }));
-    }
+    });
     if (!values.length) {
       const empty = s('text', { class: 'chart-label', x: (M.left + W - M.right) / 2, y: (H - M.bottom) / 2 + 4, 'text-anchor': 'middle' });
       empty.textContent = 'No samples yet';
       nodes.push(empty);
     }
     nodes.push(s('line', { class: 'chart-cross', y1: M.top, y2: y(0), visibility: 'hidden' }));
-    nodes.push(s('circle', { class: 'chart-hover', r: 4, visibility: 'hidden' }));
+    series.forEach((sr, si) => nodes.push(s('circle', { class: `chart-hover s${si}`, r: 4, visibility: 'hidden' })));
     svg.replaceChildren(...nodes);
     showHover();
   };
@@ -1092,23 +1107,31 @@ function timeChart({ title, index, format, axis = format, floor, base }) {
   const showHover = () => {
     if (!geom || hoverX == null) return hide();
     let best = null;
-    for (const p of geom.pts) {
-      if (p[1] == null) continue;
-      const d = Math.abs(geom.x(p[0]) - hoverX);
-      if (!best || d < best.d) best = { d, p };
+    for (const r of geom.history) {
+      if (series.every((sr) => r[sr.index] == null)) continue;
+      const d = Math.abs(geom.x(r[0]) - hoverX);
+      if (!best || d < best.d) best = { d, r };
     }
     if (!best || best.d > 24) return hide();
-    const [t, v] = best.p;
-    const cx = geom.x(t);
+    const { r } = best;
+    const cx = geom.x(r[0]);
     const cross = svg.querySelector('.chart-cross');
-    const dot = svg.querySelector('.chart-hover');
     cross.setAttribute('x1', cx);
     cross.setAttribute('x2', cx);
     cross.setAttribute('visibility', 'visible');
-    dot.setAttribute('cx', cx);
-    dot.setAttribute('cy', geom.y(v));
-    dot.setAttribute('visibility', 'visible');
-    tip.replaceChildren(h('strong', {}, format(v)), h('span', { class: 'muted' }, timeOfDay(t)));
+    const dots = svg.querySelectorAll('.chart-hover');
+    series.forEach((sr, si) => {
+      const v = r[sr.index];
+      dots[si].setAttribute('visibility', v == null ? 'hidden' : 'visible');
+      if (v != null) {
+        dots[si].setAttribute('cx', cx);
+        dots[si].setAttribute('cy', geom.y(v));
+      }
+    });
+    tip.replaceChildren(
+      ...series.map((sr, si) => h('strong', { class: series.length > 1 ? `chart-key s${si}` : '' }, sr.label ? `${sr.label} ${format(r[sr.index])}` : format(r[sr.index]))),
+      h('span', { class: 'muted' }, timeOfDay(r[0])),
+    );
     tip.hidden = false;
     // Keep the tooltip inside the plot.
     const left = Math.min(Math.max(cx - tip.offsetWidth / 2, 0), plot.clientWidth - tip.offsetWidth);
@@ -1150,8 +1173,18 @@ function openResources(p, refresh) {
   const cpuTile = tile('CPU');
   const memTile = tile('Memory');
   const procTile = tile('Processes');
-  const cpuChart = timeChart({ title: 'CPU', index: 1, format: fmtCpu, axis: (v) => `${+v.toFixed(1)}%`, floor: 10 });
-  const memChart = timeChart({ title: 'Memory', index: 2, format: fmtBytes, axis: (v) => fmtBytes(v).replace('.0 ', ' '), floor: 16 * 1024 * 1024, base: 1024 });
+  const netTile = tile('TCP traffic');
+  const cpuChart = timeChart({ title: 'CPU', series: [{ index: 1 }], format: fmtCpu, axis: (v) => `${+v.toFixed(1)}%`, floor: 10 });
+  const memChart = timeChart({ title: 'Memory', series: [{ index: 2 }], format: fmtBytes, axis: (v) => fmtBytes(v).replace('.0 ', ' '), floor: 16 * 1024 * 1024, base: 1024 });
+  const netChart = timeChart({
+    title: 'TCP traffic',
+    subtitle: 'approximate',
+    series: [{ index: 1, label: '↓ in' }, { index: 2, label: '↑ out' }],
+    format: fmtRate,
+    axis: (v) => `${fmtBytes(v).replace('.0 ', ' ')}/s`,
+    floor: 1024,
+    base: 1024,
+  });
   const note = h('p', { class: 'muted small res-note' });
   const tbody = h('tbody');
   const tableWrap = h('div', { class: 'res-table-wrap' },
@@ -1172,11 +1205,27 @@ function openResources(p, refresh) {
     memTile.sub.textContent = c ? `peak ${fmtBytes(peak(2))} · ${((c.rss / r.totalMemory) * 100).toFixed(1)}% of ${fmtBytes(r.totalMemory)}` : 'Not running';
     procTile.value.textContent = c ? String(c.processes) : '–';
     procTile.sub.textContent = c ? `${c.threads} threads` : 'Not running';
-    note.textContent = `Peaks cover the last ${minutes} minutes. Sampled every ${r.intervalMs / 1000}s; memory is resident memory (RSS) summed over the process and its children, and 100% CPU is one core.`;
+    const t = r.traffic;
+    const n = c && t.current;
+    const sum = (i) => t.history.reduce((acc, row) => acc + (row[i] ?? 0), 0);
+    if (n?.rx != null) {
+      netTile.value.replaceChildren(h('span', {}, `↓ ${fmtRate(n.rx)}`), h('span', {}, `↑ ${fmtRate(n.tx)}`));
+      netTile.sub.textContent = `${fmtBytes(sum(3))} in · ${fmtBytes(sum(4))} out in ${minutes} min · ${n.sockets} conn${n.sockets === 1 ? '' : 's'}`;
+    } else {
+      netTile.value.textContent = '–';
+      netTile.sub.textContent = !c ? 'Not running' : t.hidden.length ? 'Not visible (see below)' : t.error || 'Measuring…';
+    }
+    const hiddenNote = c && t.hidden.length
+      ? `TCP traffic isn't visible for pid ${t.hidden.join(', ')}: it runs with extra privileges (setuid, or a binary given capabilities with setcap, such as node allowed to bind ports below 1024), and Linux hides the open files of such processes from everyone but root. `
+      : '';
+    note.textContent = `${hiddenNote}Peaks and totals cover the last ${minutes} minutes. Sampled every ${r.intervalMs / 1000}s; memory is resident memory (RSS) summed over the process and its children, and 100% CPU is one core. `
+      + `TCP traffic is approximate: it is read from the kernel's per-socket counters every ${t.intervalMs / 1000}s, so it leaves out UDP and TCP/IP headers, `
+      + 'and misses data on connections that close between samples (many short requests are undercounted; long-lived connections are counted well). Loopback traffic, such as from nginx, is included.';
 
     const data = { history: r.history, intervalMs: r.intervalMs, historyMs: r.historyMs, now: c?.at ?? Date.now() };
     cpuChart.render(data);
     memChart.render(data);
+    netChart.render({ history: t.history, intervalMs: t.intervalMs, historyMs: r.historyMs, now: data.now });
 
     tbody.replaceChildren(...(c?.members ?? []).map((m) => h('tr', {},
       h('td', { class: 'mono' }, String(m.pid)),
@@ -1221,9 +1270,10 @@ function openResources(p, refresh) {
       ),
     ),
     h('div', { class: 'dialog-body res-body' },
-      h('div', { class: 'tiles' }, cpuTile.el, memTile.el, procTile.el),
+      h('div', { class: 'tiles' }, cpuTile.el, memTile.el, netTile.el, procTile.el),
       cpuChart.el,
       memChart.el,
+      netChart.el,
       members,
       note,
     ),

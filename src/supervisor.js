@@ -157,7 +157,9 @@ export class Supervisor {
       if (this.tickCount % 10 === 0) logs.rotateIfNeeded(id);
     }
     if (this.tickCount % RESOURCE_EVERY_TICKS === 0) {
-      this.resources.sample(new Map([...this.procs].map(([id, st]) => [id, st.pid])));
+      this.resources
+        .sample(new Map([...this.procs].map(([id, st]) => [id, st.pid])))
+        .catch((err) => console.error(`resource sampling failed: ${err.message}`));
     }
   }
 
